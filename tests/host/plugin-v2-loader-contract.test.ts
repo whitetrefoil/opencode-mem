@@ -41,7 +41,7 @@ describe("OpenCode v2 plugin-loader contract", () => {
 
   it("exposes only the native v2 plugin from the package entrypoint", async () => {
     const mod = await import(new URL("../../dist/plugin.js", import.meta.url).href);
-    expect(mod.default.id).toBe("opencode-mem");
+    expect(mod.default.id).toBe(readPackageJson().name);
     expect(typeof mod.default.setup).toBe("function");
     expect(mod.default.server).toBeUndefined();
   });

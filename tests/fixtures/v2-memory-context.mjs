@@ -154,6 +154,16 @@ async function adapter() {
       await hooks.get("context")(event);
       return event.system.map((p) => p.text);
     },
+    async contextEvent(sessionID, messages) {
+      const event = {
+        sessionID,
+        model: { providerID: "fixture", id: "fixture" },
+        system: [],
+        messages,
+      };
+      await hooks.get("context")(event);
+      return event;
+    },
     cleanup,
   };
 }
@@ -271,6 +281,56 @@ output.fallbackFinalCounts = {
   search: searchCount - searchesBeforeFallback,
   list: lookupCount - lookupsBeforeFallback,
 };
+// refreshOnPrompt=false reuses the loaded context across authored turns while
+// still capturing every authored prompt.
+failSearch = true;
+config.chatMessage.refreshOnPrompt = false;
+const reuseLookupsBefore = lookupCount;
+const reuseCapturesBefore = captures.length;
+memories = [
+  { id: "reuse-a", summary: "sticky reused knowledge", createdAt: new Date().toISOString() },
+];
+await host.prompt("reuse", "first reuse prompt", "msg-reuse-1");
+output.reuseFirst = await host.context("reuse");
+output.reuseModelStep = await host.context("reuse");
+memories = [
+  { id: "reuse-b", summary: "new knowledge not loaded", createdAt: new Date().toISOString() },
+];
+await host.prompt("reuse", "second reuse prompt", "msg-reuse-2");
+output.reuseSecond = await host.context("reuse");
+output.reuseLookups = lookupCount - reuseLookupsBefore;
+output.reuseCaptures = captures
+  .slice(reuseCapturesBefore)
+  .map(([sessionID, messageID, , text]) => ({
+    sessionID,
+    messageID,
+    text,
+  }));
+// Suppressed prompts still block injection even when a cached context exists.
+await host.prompt("reuse", "# User Profile Analysis", "internal-reuse");
+output.reuseSuppressed = await host.context("reuse");
+memories = [
+  { id: "reuse-c", summary: "third knowledge ignored", createdAt: new Date().toISOString() },
+];
+await host.prompt("reuse", "third reuse prompt", "msg-reuse-3");
+output.reuseAfterSuppressed = await host.context("reuse");
+// Cold start restores a conversation context even when refreshOnPrompt=false.
+await host.cleanup();
+host = await adapter();
+memories = [
+  { id: "reuse-d", summary: "cold reload knowledge", createdAt: new Date().toISOString() },
+];
+output.reuseCold = await host.context("reuse");
+// Disabling clears the cache; re-enabling loads fresh context.
+config.chatMessage.enabled = false;
+output.reuseDisabled = await host.context("reuse");
+config.chatMessage.enabled = true;
+memories = [
+  { id: "reuse-e", summary: "after re-enable knowledge", createdAt: new Date().toISOString() },
+];
+output.reuseAfterEnable = await host.context("reuse");
+config.chatMessage.refreshOnPrompt = true;
+failSearch = false;
 // Relevant-mode semantic matches inject project memories even when DB prompt read returns null.
 latestSavedPromptText = null;
 semanticResults = [
@@ -283,6 +343,40 @@ semanticResults = [
 ];
 await host.prompt("semantic-sess", "目前mem 跳过捕获的原因是否正常", "msg-sem-1");
 output.semanticInjected = await host.context("semantic-sess");
+// injectionTarget="message" keeps system untouched and injects a request-local
+// user message anchored after the authored user message.
+failSearch = true;
+config.chatMessage.injectionTarget = "message";
+config.chatMessage.refreshOnPrompt = true;
+memories = [
+  { id: "message-mode", summary: "message mode knowledge", createdAt: new Date().toISOString() },
+];
+await host.prompt("message-session", "message mode prompt", "msg-message-1");
+const messageRequest = [
+  {
+    id: "msg-message-1",
+    role: "user",
+    content: [{ type: "text", text: "message mode prompt" }],
+  },
+];
+const snapshotMessageEvent = (event) => ({
+  system: event.system.map((p) => p.text),
+  messages: event.messages.map((m) => ({ id: m.id, role: m.role, content: m.content })),
+});
+const firstMessageEvent = await host.contextEvent("message-session", messageRequest);
+output.messageFirst = snapshotMessageEvent(firstMessageEvent);
+messageRequest.push(
+  {
+    id: "msg-message-assistant",
+    role: "assistant",
+    content: [{ type: "text", text: "working" }],
+  },
+  { id: "msg-message-tool", role: "tool", content: [] }
+);
+const followupMessageEvent = await host.contextEvent("message-session", messageRequest);
+output.messageFollowup = snapshotMessageEvent(followupMessageEvent);
+config.chatMessage.injectionTarget = "system";
+failSearch = false;
 await host.cleanup();
 await runtime.dispose();
 console.log(JSON.stringify(output));

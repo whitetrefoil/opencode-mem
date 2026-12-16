@@ -33,6 +33,8 @@ if (!existsSync(DATA_DIR)) {
   mkdirSync(DATA_DIR, { recursive: true });
 }
 
+export type ChatMessageInjectionTarget = "system" | "message";
+
 interface OpenCodeMemConfig {
   storagePath?: string;
   /**
@@ -250,7 +252,8 @@ interface OpenCodeMemConfig {
      * How auto-injected memories are selected.
      * - relevant: vector search against the current user prompt (default)
      * - both: relevant first, then fill remaining slots with newest-N
-     * Context always refreshes on each authored turn (issue #460).
+     * Context refreshes on each authored turn by default (issue #460) unless
+     * refreshOnPrompt is false.
      */
     recall?: "relevant" | "both";
     /**
@@ -261,6 +264,20 @@ interface OpenCodeMemConfig {
     similarityThreshold?: number;
     filterInjectedPrompts?: boolean;
     injectionMarkers?: string[];
+    /**
+     * Where OpenCode v2 requests receive injected memory context.
+     * - system (default): append a text part to the request system prompt.
+     * - message: insert a request-local role=user text message containing the
+     *   full memory_context block after the current authored user message.
+     */
+    injectionTarget?: ChatMessageInjectionTarget;
+    /**
+     * Re-query and replace memory context on each authored prompt (default
+     * true). Set false to keep capturing prompts while reusing the session's
+     * already-loaded context across authored turns until compaction, disabled
+     * injection, or a cold-start reload clears it.
+     */
+    refreshOnPrompt?: boolean;
     /**
      * Capture "user" prompts from orchestrator child sessions (sessions with
      * a parentID, e.g. OpenCode task/subagent). Default false: those prompts
@@ -426,6 +443,8 @@ const DEFAULTS: Required<
     similarityThreshold: undefined,
     filterInjectedPrompts: true,
     injectionMarkers: [...getDefaultInjectionMarkers()],
+    injectionTarget: "system",
+    refreshOnPrompt: true,
     captureChildSessions: false,
   },
   dreaming: {
@@ -944,7 +963,17 @@ const CONFIG_TEMPLATE = `{
     // by the parent agent, not by you, so default false means they are not
     // stored, auto-captured, used for profile learning, or given memory
     // context. Enable only if you deliberately want those prompts memorized.
-    "captureChildSessions": false
+    "captureChildSessions": false,
+
+    // Where OpenCode v2 requests receive injected memory context:
+    // "system" (default) appends to the request system prompt; "message" inserts
+    // a request-local user message after the current authored user message.
+    "injectionTarget": "system",
+
+    // Refresh memory context on each authored prompt (default true). Set false
+    // to keep capturing prompts while reusing the session's loaded context
+    // across authored turns until compaction, disable, or a cold reload.
+    "refreshOnPrompt": true,
 
     // Extra markers identifying injected blocks. These are ADDED to the
     // built-in list, never replace it.
@@ -1260,6 +1289,22 @@ export function normalizeChatMessageRecallScope(
 ): "project" | "all-projects" | "default" {
   if (value === "project" || value === "all-projects" || value === "default") return value;
   return "default";
+}
+
+export function normalizeChatMessageInjectionTarget(value: unknown): ChatMessageInjectionTarget {
+  if (value === "system" || value === "message") return value;
+  if (value !== undefined) {
+    log(`unknown chatMessage.injectionTarget value ${JSON.stringify(value)}; using "system".`);
+  }
+  return "system";
+}
+
+export function normalizeChatMessageRefreshOnPrompt(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (value !== undefined) {
+    log(`invalid chatMessage.refreshOnPrompt value ${JSON.stringify(value)}; using true.`);
+  }
+  return true;
 }
 
 export function normalizeDreamingIntervalHours(value: unknown): number {
@@ -1579,6 +1624,8 @@ function buildConfig(fileConfig: OpenCodeMemConfig) {
       filterInjectedPrompts:
         fileConfig.chatMessage?.filterInjectedPrompts ?? DEFAULTS.chatMessage.filterInjectedPrompts,
       injectionMarkers: normalizeInjectionMarkers(fileConfig.chatMessage?.injectionMarkers),
+      injectionTarget: normalizeChatMessageInjectionTarget(fileConfig.chatMessage?.injectionTarget),
+      refreshOnPrompt: normalizeChatMessageRefreshOnPrompt(fileConfig.chatMessage?.refreshOnPrompt),
       captureChildSessions:
         fileConfig.chatMessage?.captureChildSessions ?? DEFAULTS.chatMessage.captureChildSessions,
     },

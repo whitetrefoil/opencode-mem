@@ -1,8 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const rootIndex = new URL("../../index.js", import.meta.url);
 const distPlugin = new URL("../../dist/plugin.js", import.meta.url);
+
+function readPackageName(): string {
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+    name: string;
+  };
+  return pkg.name;
+}
 
 describe("local checkout root entrypoint", () => {
   // OpenCode loads a directory plugin by falling back to `<dir>/index` and does
@@ -17,7 +24,7 @@ describe("local checkout root entrypoint", () => {
     const root = await import(rootIndex.href);
     const dist = await import(distPlugin.href);
     expect(root.default).toBeDefined();
-    expect(root.default.id).toBe("opencode-mem");
+    expect(root.default.id).toBe(readPackageName());
     expect(typeof root.default.setup).toBe("function");
     expect(root.default.server).toBeUndefined();
     expect(root.default.id).toBe(dist.default.id);

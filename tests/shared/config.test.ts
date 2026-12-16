@@ -109,6 +109,11 @@ describe("config", () => {
       expect(CONFIG.chatMessage.recallScope).toBe("default");
     });
 
+    it("should default chatMessage injectionTarget to system and refreshOnPrompt to true", () => {
+      expect(CONFIG.chatMessage.injectionTarget).toBe("system");
+      expect(CONFIG.chatMessage.refreshOnPrompt).toBe(true);
+    });
+
     it("should default dreaming to disabled", () => {
       expect(CONFIG.dreaming.enabled).toBe(false);
       expect(CONFIG.dreaming.intervalHours).toBe(24);

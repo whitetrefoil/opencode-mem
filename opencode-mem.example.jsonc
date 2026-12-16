@@ -133,13 +133,22 @@
     "excludeCurrentSession": true,
     // Optional max age in days; omit for no limit:
     // "maxAgeDays": 30,
-    // "relevant" (default) = vector search against each authored user prompt
-    // (always refreshes every turn); "both" = relevant first, then fill with newest-N
+    // "relevant" (default) = vector search against each authored user prompt;
+    // "both" = relevant first, then fill with newest-N
     "recall": "relevant",
     // "default" follows memory.defaultScope; or "project" / "all-projects"
     "recallScope": "default",
     // Optional override of top-level similarityThreshold for relevant recall:
     // "similarityThreshold": 0.6,
+    // Where to inject memory context in OpenCode v2 requests:
+    // "system" (default) appends to the request system prompt; "message"
+    // inserts a request-local user message carrying <memory_context> after the
+    // current authored user message without touching session history.
+    "injectionTarget": "system",
+    // Refresh memory context on each authored prompt (default true). When false,
+    // prompts are still captured, but the session reuses the loaded context
+    // across authored turns until compaction or a cold-start reload.
+    "refreshOnPrompt": true,
     // Skip prompt text injected by the host or by other OpenCode plugins
     // (system reminders, orchestration directives, background-task
     // notifications) so it is never stored as if the user had typed it.

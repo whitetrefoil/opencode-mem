@@ -19,7 +19,7 @@ import { claimPluginTurso } from "./storage/turso/plugin-refs.js";
 import { waitForExclusiveStorageAccess } from "./storage/turso/storage-handoff.js";
 import { WebAuth } from "./server/web-auth.js";
 
-import { isConfigured, CONFIG, initConfig } from "./config.js";
+import { isConfigured, CONFIG, initConfig, type ChatMessageInjectionTarget } from "./config.js";
 import { log } from "./shared/logger.js";
 import type { MemoryType } from "./types/index.js";
 import { getLanguageName } from "./shared/language-detector.js";
@@ -372,6 +372,7 @@ export interface MemoryRuntime {
     ownsPendingCaptureSession?(sessionID: string): Promise<boolean>;
     enabled(): boolean;
     refreshOnPrompt(): boolean;
+    injectionTarget?(): ChatMessageInjectionTarget;
     capturePrompt(
       input: { sessionID: string },
       output: { message: { id: string }; parts: MemPart[] }
@@ -897,8 +898,16 @@ export async function startMemoryRuntime(ctx: MemoryRuntimeHost): Promise<Memory
         initConfig(directory, { onlyIfChanged: true });
         return isConfigured() && CONFIG.chatMessage.enabled === true;
       },
-      // relevant/both always re-query on each authored turn (issue #460)
-      refreshOnPrompt: () => true,
+      // relevant/both re-query on each authored turn (issue #460) unless the
+      // cache-friendly refreshOnPrompt=false mode reuses the loaded context.
+      refreshOnPrompt: () => {
+        initConfig(directory, { onlyIfChanged: true });
+        return CONFIG.chatMessage?.refreshOnPrompt !== false;
+      },
+      injectionTarget: () => {
+        initConfig(directory, { onlyIfChanged: true });
+        return CONFIG.chatMessage?.injectionTarget === "message" ? "message" : "system";
+      },
       capturePrompt: async (
         input: { sessionID: string },
         output: { message: { id: string }; parts: MemPart[] }

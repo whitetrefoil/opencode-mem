@@ -57,6 +57,62 @@ export async function registerMemoryPlugin(ctx: Context, runtime: MemoryRuntime)
   const messageIDs = new Map<string, string>();
   const suppressed = new Set<string>();
   const memoryContext = runtime.memoryContext;
+  /** Request-local messages injected by this adapter (weak so never retained). */
+  const injectedMemoryMessages = new WeakSet<object>();
+
+  const isInjectedMemoryMessage = (message: unknown): message is object =>
+    typeof message === "object" && message !== null && injectedMemoryMessages.has(message);
+
+  function removeInjectedMemoryMessages(messages: unknown[] | undefined): void {
+    if (!Array.isArray(messages)) return;
+    // Only remove messages owned by this adapter (WeakSet), never by text.
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (isInjectedMemoryMessage(messages[i])) messages.splice(i, 1);
+    }
+  }
+
+  function injectMemoryMessage(
+    messages: unknown[] | undefined,
+    injected: string,
+    anchorMessageID: string | undefined
+  ): void {
+    if (!Array.isArray(messages)) return;
+    // Prior request-local memory messages are cleared by the context hook before
+    // this anchoring runs, so our own role=user message cannot be mistaken for
+    // the current authored prompt.
+    let anchorIndex = -1;
+    if (anchorMessageID !== undefined) {
+      anchorIndex = messages.findIndex(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          (message as { id?: unknown }).id === anchorMessageID
+      );
+    }
+    if (anchorIndex < 0) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          (message as { role?: unknown }).role === "user" &&
+          !isInjectedMemoryMessage(message)
+        ) {
+          anchorIndex = i;
+          break;
+        }
+      }
+    }
+    const insertionIndex = anchorIndex >= 0 ? anchorIndex + 1 : messages.length;
+    // Message content arrays are readonly on the host type, so construct the
+    // whole request-local message and never forge a persisted message id.
+    const memoryMessage = {
+      role: "user",
+      content: [{ type: "text", text: injected }],
+    };
+    injectedMemoryMessages.add(memoryMessage);
+    messages.splice(insertionIndex, 0, memoryMessage);
+  }
   /** Skill IDs last registered from opencode-mem DB (so we can remove stale ones). */
   const registeredSkillIds = new Set<string>();
 
@@ -171,6 +227,10 @@ export async function registerMemoryPlugin(ctx: Context, runtime: MemoryRuntime)
   });
 
   await ctx.session.hook("context", async (event) => {
+    // Always clear a previous request-local injection first so re-entry in
+    // disabled, suppressed, empty, or target-switched states cannot leave it
+    // behind or produce both system and message injections.
+    removeInjectedMemoryMessages(event.messages);
     if (!memoryContext.enabled()) {
       contexts.clear();
     } else if (!suppressed.has(event.sessionID) && !contexts.has(event.sessionID)) {
@@ -183,7 +243,12 @@ export async function registerMemoryPlugin(ctx: Context, runtime: MemoryRuntime)
       }
     }
     const injected = suppressed.has(event.sessionID) ? undefined : contexts.get(event.sessionID);
-    if (injected) event.system.push({ type: "text", text: injected });
+    const injectionTarget = memoryContext.injectionTarget?.();
+    if (injected && injectionTarget === "message") {
+      injectMemoryMessage(event.messages, injected, messageIDs.get(event.sessionID));
+    } else if (injected) {
+      event.system.push({ type: "text", text: injected });
+    }
 
     // Pass the live SessionContext so thinking-disable (#253) mutates
     // event.options in place when this is the internal structured agent.

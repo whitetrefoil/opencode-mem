@@ -441,6 +441,36 @@ describe("project-scoped config resolution", () => {
     expect(CONFIG.chatMessage.captureChildSessions).toBe(false);
   });
 
+  it("parses chatMessage.injectionTarget and refreshOnPrompt with safe defaults", () => {
+    existsSpy = spyOn(fs, "existsSync").mockImplementation((p: unknown) =>
+      normalizePath(p).includes(".config/opencode/opencode-mem")
+    );
+    readSpy = spyOn(fs, "readFileSync");
+
+    readSpy.mockReturnValue(
+      JSON.stringify({
+        chatMessage: { injectionTarget: "message", refreshOnPrompt: false },
+      }) as any
+    );
+    initConfig("/some/project");
+    expect(CONFIG.chatMessage.injectionTarget).toBe("message");
+    expect(CONFIG.chatMessage.refreshOnPrompt).toBe(false);
+
+    readSpy.mockReturnValue(
+      JSON.stringify({
+        chatMessage: { injectionTarget: "bogus", refreshOnPrompt: "false" },
+      }) as any
+    );
+    initConfig("/some/project");
+    expect(CONFIG.chatMessage.injectionTarget).toBe("system");
+    expect(CONFIG.chatMessage.refreshOnPrompt).toBe(true);
+
+    readSpy.mockReturnValue(JSON.stringify({ chatMessage: {} }) as any);
+    initConfig("/some/project");
+    expect(CONFIG.chatMessage.injectionTarget).toBe("system");
+    expect(CONFIG.chatMessage.refreshOnPrompt).toBe(true);
+  });
+
   it("falls back to defaults when neither global nor project config exists", () => {
     existsSpy = spyOn(fs, "existsSync").mockReturnValue(false);
     initConfig("/no/config/project");

@@ -99,4 +99,47 @@ describe("v2 memory context lifecycle", () => {
     expect(result.fallbackOtherAfterRecovery).toEqual(result.fallbackOtherSession);
     expect(result.fallbackFinalCounts).toEqual({ search: 4, list: 3 });
   });
+
+  it("reuses the loaded context across authored turns when refreshOnPrompt is false while capturing prompts", () => {
+    expect(result.reuseFirst).toEqual(context("sticky reused knowledge"));
+    expect(result.reuseModelStep).toEqual(result.reuseFirst);
+    expect(result.reuseSecond).toEqual(result.reuseFirst);
+    expect(result.reuseLookups).toBe(1);
+    expect(result.reuseCaptures).toEqual([
+      { sessionID: "reuse", messageID: "msg-reuse-1", text: "first reuse prompt" },
+      { sessionID: "reuse", messageID: "msg-reuse-2", text: "second reuse prompt" },
+    ]);
+  });
+
+  it("keeps suppressed, cold-start, and disabled semantics coherent with refreshOnPrompt false", () => {
+    expect(result.reuseSuppressed).toEqual([]);
+    expect(result.reuseAfterSuppressed).toEqual(context("sticky reused knowledge"));
+    expect(result.reuseCold).toEqual(context("cold reload knowledge"));
+    expect(result.reuseDisabled).toEqual([]);
+    expect(result.reuseAfterEnable).toEqual(context("after re-enable knowledge"));
+  });
+
+  it("injects a request-local user message instead of polluting system in message mode", () => {
+    const memoryText = context("message mode knowledge")[0];
+    expect(result.messageFirst.system).toEqual([]);
+    expect(result.messageFirst.messages).toEqual([
+      {
+        id: "msg-message-1",
+        role: "user",
+        content: [{ type: "text", text: "message mode prompt" }],
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: memoryText }],
+      },
+    ]);
+    expect(result.messageFollowup.system).toEqual([]);
+    expect(result.messageFollowup.messages.map((message: any) => message.id ?? "memory")).toEqual([
+      "msg-message-1",
+      "memory",
+      "msg-message-assistant",
+      "msg-message-tool",
+    ]);
+    expect(result.messageFollowup.messages[1]).toEqual(result.messageFirst.messages[1]);
+  });
 });
