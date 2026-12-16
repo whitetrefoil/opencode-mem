@@ -15,7 +15,7 @@ on:
 
 jobs:
   retag:
-    if: github.repository == 'tickernelz/opencode-mem'
+    if: github.repository == 'whitetrefoil/opencode-mem'
     runs-on: ubuntu-26.04
     steps:
       - name: Setup Node.js for npm
@@ -27,12 +27,12 @@ jobs:
 
       - name: Verify version exists on npm
         run: |
-          npm view "opencode-mem@${{ inputs.version }}" version
+          npm view "@whitetrefoil/opencode-mem@${{ inputs.version }}" version
 
       - name: Apply dist-tag
-        run: npm dist-tag add "opencode-mem@${{ inputs.version }}" "${{ inputs.tag }}"
+        run: npm dist-tag add "@whitetrefoil/opencode-mem@${{ inputs.version }}" "${{ inputs.tag }}"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Confirm dist-tags
-        run: npm view opencode-mem dist-tags --prefer-online
+        run: npm view @whitetrefoil/opencode-mem dist-tags --prefer-online
