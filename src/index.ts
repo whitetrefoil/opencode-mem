@@ -1192,7 +1192,8 @@ export async function startMemoryRuntime(ctx: MemoryRuntimeHost): Promise<Memory
                       preferences: [newPreference],
                     },
                     undefined,
-                    existingProfile.id
+                    existingProfile.id,
+                    directory
                   );
                   await userProfileManager.updateProfile(
                     existingProfile.id,

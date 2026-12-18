@@ -1,6 +1,6 @@
 {
   "name": "@whitetrefoil/opencode-mem",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "OpenCode plugin that gives coding agents persistent memory using local Turso vector search",
   "type": "module",
   "main": "dist/plugin.js",
@@ -17,6 +17,10 @@
     "./tags": {
       "import": "./dist/memory/tags.js",
       "types": "./dist/memory/tags.d.ts"
+    },
+    "./server": {
+      "import": "./dist/plugin.js",
+      "types": "./dist/plugin.d.ts"
     }
   },
   "scripts": {
