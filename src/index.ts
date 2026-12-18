@@ -906,7 +906,8 @@ export async function startMemoryRuntime(ctx: MemoryRuntimeHost): Promise<Memory
       },
       injectionTarget: () => {
         initConfig(directory, { onlyIfChanged: true });
-        return CONFIG.chatMessage?.injectionTarget === "message" ? "message" : "system";
+        const target = CONFIG.chatMessage?.injectionTarget;
+        return target === "message" || target === "message-append" ? target : "system";
       },
       capturePrompt: async (
         input: { sessionID: string },

@@ -1,4 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { registerMemoryPlugin } from "../../src/host/adapter.js";
 
 type Hook = (event: any) => Promise<void>;
@@ -642,6 +646,671 @@ describe("OpenCode v2 plugin adapter", () => {
     expect(switched.event.system).toEqual([{ type: "text", text: injectedText }]);
     target = "message";
 
+    await cleanup();
+  });
+
+  it("message-append 按轮次追加且全文相同不新增块", async () => {
+    const hooks = new Map<string, Hook>();
+    const chatCalls: Array<{ input: any; output: any }> = [];
+    const memoryText = (label: string) => `<memory_context>\n${label}\n</memory_context>`;
+    let currentText = memoryText("M1");
+    const cleanup = await registerMemoryPlugin(
+      createAdapterHost(hooks),
+      createTestRuntime(
+        {
+          enabled: () => true,
+          refreshOnPrompt: () => true,
+          injectionTarget: () => "message-append",
+          capturePrompt: async () => true,
+          load: async () => currentText,
+        },
+        chatCalls
+      )
+    );
+
+    const ids = (messages: any[]) => messages.map((message: any) => message.id ?? "memory");
+    const u1 = { id: "u1", role: "user", content: [{ type: "text", text: "one" }] };
+    const a1 = { id: "a1", role: "assistant", content: [{ type: "text", text: "reply 1" }] };
+    const u2 = { id: "u2", role: "user", content: [{ type: "text", text: "two" }] };
+    const a2 = { id: "a2", role: "assistant", content: [{ type: "text", text: "reply 2" }] };
+    const u3 = { id: "u3", role: "user", content: [{ type: "text", text: "three" }] };
+    const a3 = { id: "a3", role: "assistant", content: [{ type: "text", text: "reply 3" }] };
+    const t3 = { id: "t3", role: "tool", content: [] };
+    const u4 = { id: "u4", role: "user", content: [{ type: "text", text: "four" }] };
+    const a4 = { id: "a4", role: "assistant", content: [{ type: "text", text: "reply 4" }] };
+    const u5 = { id: "u5", role: "user", content: [{ type: "text", text: "five" }] };
+    const a5 = { id: "a5", role: "assistant", content: [{ type: "text", text: "reply 5" }] };
+    const u6 = { id: "u6", role: "user", content: [{ type: "text", text: "six" }] };
+
+    // R1: [U1, M1]
+    await hooks.get("prompt")!({
+      sessionID: "ses-append",
+      messageID: "u1",
+      prompt: { text: "one" },
+    });
+    const r1: any[] = [u1];
+    const r1Event = createContextEvent("ses-append", r1);
+    await hooks.get("context")!(r1Event);
+    expect(r1Event.system).toEqual([]);
+    expect(ids(r1)).toEqual(["u1", "memory"]);
+    expect(r1[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M1") }],
+    });
+
+    // R2 changed: [U1, M1, A1, U2, M2]
+    currentText = memoryText("M2");
+    await hooks.get("prompt")!({
+      sessionID: "ses-append",
+      messageID: "u2",
+      prompt: { text: "two" },
+    });
+    const r2: any[] = [u1, a1, u2];
+    await hooks.get("context")!(createContextEvent("ses-append", r2));
+    expect(ids(r2)).toEqual(["u1", "memory", "a1", "u2", "memory"]);
+    expect(r2[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M1") }],
+    });
+    expect(r2[4]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M2") }],
+    });
+
+    // R3 adjacent same as last block: [U1, M1, A1, U2, M2, A2, U3]
+    await hooks.get("prompt")!({
+      sessionID: "ses-append",
+      messageID: "u3",
+      prompt: { text: "three" },
+    });
+    const r3: any[] = [u1, a1, u2, a2, u3];
+    await hooks.get("context")!(createContextEvent("ses-append", r3));
+    expect(ids(r3)).toEqual(["u1", "memory", "a1", "u2", "memory", "a2", "u3"]);
+    expect(r3[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M1") }],
+    });
+    expect(r3[4]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M2") }],
+    });
+
+    // Same-authored-turn tool steps and same-array re-entry never duplicate or
+    // append records; old blocks keep their original anchors and text.
+    r3.push(a3, t3);
+    await hooks.get("context")!(createContextEvent("ses-append", r3));
+    expect(ids(r3)).toEqual(["u1", "memory", "a1", "u2", "memory", "a2", "u3", "a3", "t3"]);
+    const rebuiltStep: any[] = [u1, a1, u2, a2, u3, a3, t3];
+    await hooks.get("context")!(createContextEvent("ses-append", rebuiltStep));
+    expect(ids(rebuiltStep)).toEqual(ids(r3));
+    expect(rebuiltStep[1]).toEqual(r3[1]);
+    expect(rebuiltStep[4]).toEqual(r3[4]);
+
+    // A -> B -> A: non-adjacent exact duplicate is skipped, old blocks stay.
+    currentText = memoryText("M1");
+    await hooks.get("prompt")!({
+      sessionID: "ses-append",
+      messageID: "u4",
+      prompt: { text: "four" },
+    });
+    const r4: any[] = [u1, a1, u2, a2, u3, a3, t3, u4];
+    await hooks.get("context")!(createContextEvent("ses-append", r4));
+    expect(ids(r4)).toEqual(["u1", "memory", "a1", "u2", "memory", "a2", "u3", "a3", "t3", "u4"]);
+    expect(r4[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M1") }],
+    });
+    expect(r4[4]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M2") }],
+    });
+
+    // A -> B -> A -> B: still only the first two blocks.
+    currentText = memoryText("M2");
+    await hooks.get("prompt")!({
+      sessionID: "ses-append",
+      messageID: "u5",
+      prompt: { text: "five" },
+    });
+    const r5: any[] = [u1, a1, u2, a2, u3, a3, t3, u4, a4, u5];
+    await hooks.get("context")!(createContextEvent("ses-append", r5));
+    expect(ids(r5)).toEqual([
+      "u1",
+      "memory",
+      "a1",
+      "u2",
+      "memory",
+      "a2",
+      "u3",
+      "a3",
+      "t3",
+      "u4",
+      "a4",
+      "u5",
+    ]);
+    expect(r5[1]).toEqual(r4[1]);
+    expect(r5[4]).toEqual(r4[4]);
+
+    // Any actual text difference, even one character, still appends a new block.
+    currentText = memoryText("M2") + "!";
+    await hooks.get("prompt")!({
+      sessionID: "ses-append",
+      messageID: "u6",
+      prompt: { text: "six" },
+    });
+    const r6: any[] = [u1, a1, u2, a2, u3, a3, t3, u4, a4, u5, a5, u6];
+    await hooks.get("context")!(createContextEvent("ses-append", r6));
+    expect(ids(r6)).toEqual([
+      "u1",
+      "memory",
+      "a1",
+      "u2",
+      "memory",
+      "a2",
+      "u3",
+      "a3",
+      "t3",
+      "u4",
+      "a4",
+      "u5",
+      "a5",
+      "u6",
+      "memory",
+    ]);
+    expect(r6[1]).toEqual(r4[1]);
+    expect(r6[4]).toEqual(r4[4]);
+    expect(r6[14]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M2") + "!" }],
+    });
+
+    // Session dedupe is isolated: another session may append M1 independently.
+    currentText = memoryText("M1");
+    await hooks.get("prompt")!({
+      sessionID: "ses-append-other",
+      messageID: "o1",
+      prompt: { text: "other" },
+    });
+    const otherMessages: any[] = [
+      { id: "o1", role: "user", content: [{ type: "text", text: "other" }] },
+    ];
+    await hooks.get("context")!(createContextEvent("ses-append-other", otherMessages));
+    expect(ids(otherMessages)).toEqual(["o1", "memory"]);
+    expect(otherMessages[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M1") }],
+    });
+    await cleanup();
+  });
+
+  it("message-append 记录可区分 skip-same 与 skip-duplicate 且不写正文", async () => {
+    const hooks = new Map<string, Hook>();
+    const logDir = mkdtempSync(join(tmpdir(), "opencode-mem-append-log-"));
+    const logFile = join(logDir, "test.log");
+    const previousLogFile = process.env.OPENCODE_MEM_LOG_FILE;
+    process.env.OPENCODE_MEM_LOG_FILE = logFile;
+    const bodyA = "DO_NOT_LOG_ALPHA_<memory_context>";
+    const bodyB = "DO_NOT_LOG_BETA_<memory_context>";
+    let currentText = bodyA;
+    let captured = true;
+    let cleanup: (() => Promise<void>) | undefined;
+    try {
+      cleanup = await registerMemoryPlugin(
+        createAdapterHost(hooks),
+        createTestRuntime(
+          {
+            enabled: () => true,
+            refreshOnPrompt: () => true,
+            injectionTarget: () => "message-append",
+            capturePrompt: async () => captured,
+            load: async () => currentText,
+          },
+          []
+        )
+      );
+
+      const prompt = (messageID: string, text = messageID) =>
+        hooks.get("prompt")!({
+          sessionID: "ses-append-log",
+          messageID,
+          prompt: { text },
+        });
+
+      currentText = bodyA;
+      await prompt("l-u1");
+      await prompt("l-u2");
+      currentText = bodyB;
+      await prompt("l-u3");
+      currentText = bodyA;
+      await prompt("l-u4");
+      currentText = bodyB;
+      await prompt("l-u5");
+      currentText = "";
+      await prompt("l-empty");
+
+      const marker = "] V2 message-append decision: ";
+      const parse = (content: string) =>
+        content.split("\n").flatMap((line) => {
+          const index = line.indexOf(marker);
+          if (index === -1) return [];
+          return [JSON.parse(line.slice(index + marker.length))];
+        });
+
+      const messages: any[] = [
+        { id: "l-u1", role: "user", content: [] },
+        { id: "l-u2", role: "user", content: [] },
+        { id: "l-u3", role: "user", content: [] },
+        { id: "l-u4", role: "user", content: [] },
+        { id: "l-u5", role: "user", content: [] },
+      ];
+      const beforeContext = parse(readFileSync(logFile, "utf8"));
+      await hooks.get("context")!(createContextEvent("ses-append-log", messages));
+      await hooks.get("context")!(createContextEvent("ses-append-log", messages));
+      // Context rebuilds and repeated array entry do not add decision logs.
+      expect(parse(readFileSync(logFile, "utf8"))).toEqual(beforeContext);
+
+      captured = false;
+      await prompt("l-suppressed");
+      captured = true;
+
+      const raw = readFileSync(logFile, "utf8");
+      expect(raw).not.toContain(bodyA);
+      expect(raw).not.toContain(bodyB);
+
+      const entries = parse(raw);
+      const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+      const recordDecisions = new Set(["append", "skip-same", "skip-duplicate"]);
+      const recordEntries = entries.filter(
+        (entry) => entry.sessionID === "ses-append-log" && recordDecisions.has(entry.decision)
+      );
+      expect(recordEntries.map((entry) => entry.decision)).toEqual([
+        "append",
+        "skip-same",
+        "append",
+        "skip-duplicate",
+        "skip-same",
+      ]);
+      expect(recordEntries[0]).toEqual({
+        sessionID: "ses-append-log",
+        decision: "append",
+        recallHash: hash(bodyA),
+        recallChars: bodyA.length,
+        blockCount: 1,
+        cumulativeChars: bodyA.length,
+        anchorMessageID: "l-u1",
+      });
+      expect(recordEntries[1]).toEqual({
+        sessionID: "ses-append-log",
+        decision: "skip-same",
+        recallHash: hash(bodyA),
+        recallChars: bodyA.length,
+        blockCount: 1,
+        cumulativeChars: bodyA.length,
+        anchorMessageID: "l-u2",
+        matchedAnchorMessageID: "l-u1",
+      });
+      expect(recordEntries[2]).toEqual({
+        sessionID: "ses-append-log",
+        decision: "append",
+        recallHash: hash(bodyB),
+        recallChars: bodyB.length,
+        blockCount: 2,
+        cumulativeChars: bodyA.length + bodyB.length,
+        anchorMessageID: "l-u3",
+      });
+      expect(recordEntries[3]).toEqual({
+        sessionID: "ses-append-log",
+        decision: "skip-duplicate",
+        recallHash: hash(bodyA),
+        recallChars: bodyA.length,
+        blockCount: 2,
+        cumulativeChars: bodyA.length + bodyB.length,
+        anchorMessageID: "l-u4",
+        matchedAnchorMessageID: "l-u1",
+        duplicateOfAnchor: "l-u1",
+      });
+      expect(recordEntries[4]).toEqual({
+        sessionID: "ses-append-log",
+        decision: "skip-same",
+        recallHash: hash(bodyB),
+        recallChars: bodyB.length,
+        blockCount: 2,
+        cumulativeChars: bodyA.length + bodyB.length,
+        anchorMessageID: "l-u5",
+        matchedAnchorMessageID: "l-u3",
+      });
+      const skipEmpty = entries.find(
+        (entry) => entry.sessionID === "ses-append-log" && entry.decision === "skip-empty"
+      );
+      expect(skipEmpty).toMatchObject({
+        recallHash: hash(""),
+        recallChars: 0,
+        blockCount: 2,
+        cumulativeChars: bodyA.length + bodyB.length,
+        anchorMessageID: "l-empty",
+      });
+      const skipSuppressed = entries.find(
+        (entry) => entry.sessionID === "ses-append-log" && entry.decision === "skip-suppressed"
+      );
+      expect(skipSuppressed).toMatchObject({
+        blockCount: 2,
+        cumulativeChars: bodyA.length + bodyB.length,
+        anchorMessageID: "l-suppressed",
+      });
+      expect(JSON.stringify(entries)).not.toContain(bodyA);
+      expect(JSON.stringify(entries)).not.toContain(bodyB);
+    } finally {
+      await cleanup?.();
+      if (previousLogFile === undefined) delete process.env.OPENCODE_MEM_LOG_FILE;
+      else process.env.OPENCODE_MEM_LOG_FILE = previousLogFile;
+      rmSync(logDir, { recursive: true, force: true });
+    }
+  });
+
+  it("message-append 在 suppressed、disabled 时清理且不暴露历史块", async () => {
+    const hooks = new Map<string, Hook>();
+    const chatCalls: Array<{ input: any; output: any }> = [];
+    let enabled = true;
+    let captured = true;
+    const memoryText = "<memory_context>\nsticky memory\n</memory_context>";
+    const cleanup = await registerMemoryPlugin(
+      createAdapterHost(hooks),
+      createTestRuntime(
+        {
+          enabled: () => enabled,
+          refreshOnPrompt: () => true,
+          injectionTarget: () => "message-append",
+          capturePrompt: async () => captured,
+          load: async () => memoryText,
+        },
+        chatCalls
+      )
+    );
+
+    const ids = (messages: any[]) => messages.map((message: any) => message.id ?? "memory");
+    const u1 = { id: "u1", role: "user", content: [{ type: "text", text: "one" }] };
+    const a1 = { id: "a1", role: "assistant", content: [{ type: "text", text: "reply" }] };
+    const u2 = { id: "u2", role: "user", content: [{ type: "text", text: "two" }] };
+    const a2 = { id: "a2", role: "assistant", content: [{ type: "text", text: "reply 2" }] };
+    const u3 = { id: "u3", role: "user", content: [{ type: "text", text: "three" }] };
+    const a3 = { id: "a3", role: "assistant", content: [{ type: "text", text: "reply 3" }] };
+    const u4 = { id: "u4", role: "user", content: [{ type: "text", text: "four" }] };
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-overlay",
+      messageID: "u1",
+      prompt: { text: "one" },
+    });
+    const carried: any[] = [u1];
+    const firstEvent = createContextEvent("ses-overlay", carried);
+    await hooks.get("context")!(firstEvent);
+    expect(ids(carried)).toEqual(["u1", "memory"]);
+
+    // Suppressed prompt: no new record and no historical memory exposed, even
+    // when re-entering an array that still carries our prior injected message.
+    captured = false;
+    await hooks.get("prompt")!({
+      sessionID: "ses-overlay",
+      messageID: "u2",
+      prompt: { text: "# User Profile Analysis" },
+    });
+    carried.push(a1, u2);
+    const suppressedEvent = createContextEvent("ses-overlay", carried);
+    await hooks.get("context")!(suppressedEvent);
+    expect(suppressedEvent.system).toEqual([]);
+    expect(ids(carried)).toEqual(["u1", "a1", "u2"]);
+
+    captured = true;
+    await hooks.get("prompt")!({
+      sessionID: "ses-overlay",
+      messageID: "u3",
+      prompt: { text: "three" },
+    });
+    const resumed: any[] = [u1, a1, u2, a2, u3];
+    await hooks.get("context")!(createContextEvent("ses-overlay", resumed));
+    expect(ids(resumed)).toEqual(["u1", "memory", "a1", "u2", "a2", "u3"]);
+
+    // Disabled clears overlay records and removes existing injected messages.
+    enabled = false;
+    await hooks.get("context")!(createContextEvent("ses-overlay", resumed));
+    expect(ids(resumed)).toEqual(["u1", "a1", "u2", "a2", "u3"]);
+
+    enabled = true;
+    const afterReenable: any[] = [u1, a1, u2, a2, u3, a3];
+    await hooks.get("context")!(createContextEvent("ses-overlay", afterReenable));
+    expect(ids(afterReenable)).toEqual(["u1", "a1", "u2", "a2", "u3", "a3"]);
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-overlay",
+      messageID: "u4",
+      prompt: { text: "four" },
+    });
+    const freshTurn: any[] = [u1, a1, u2, a2, u3, a3, u4];
+    await hooks.get("context")!(createContextEvent("ses-overlay", freshTurn));
+    expect(ids(freshTurn)).toEqual(["u1", "a1", "u2", "a2", "u3", "a3", "u4", "memory"]);
+    await cleanup();
+  });
+
+  it("message-append 在该 session compaction 后清理记录且不影响其他 session", async () => {
+    const hooks = new Map<string, Hook>();
+    let nextEvent!: (event: any) => void;
+    let handled!: () => void;
+    const ctx = {
+      location: { directory: "/workspace/project" },
+      tool: { transform: async () => {} },
+      session: {
+        hook: async (name: string, callback: Hook) => {
+          hooks.set(name, callback);
+        },
+      },
+      event: {
+        async *subscribe({ signal }: { signal: AbortSignal }) {
+          while (!signal.aborted) {
+            const event = await new Promise<any>((resolve) => {
+              nextEvent = resolve;
+              signal.addEventListener("abort", () => resolve(null), { once: true });
+            });
+            if (event) yield event;
+            handled();
+          }
+        },
+      },
+    } as any;
+    const memoryText = "<memory_context>\ncompaction memory\n</memory_context>";
+    const cleanup = await registerMemoryPlugin(
+      ctx,
+      createTestRuntime(
+        {
+          enabled: () => true,
+          refreshOnPrompt: () => true,
+          injectionTarget: () => "message-append",
+          capturePrompt: async () => true,
+          load: async () => memoryText,
+        },
+        []
+      )
+    );
+
+    const ids = (messages: any[]) => messages.map((message: any) => message.id ?? "memory");
+    const u = (id: string) => ({
+      id,
+      role: "user",
+      content: [{ type: "text", text: id }],
+    });
+    const a = (id: string) => ({ id, role: "assistant", content: [] });
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-compact",
+      messageID: "c-u1",
+      prompt: { text: "compact one" },
+    });
+    await hooks.get("context")!(createContextEvent("ses-compact", [u("c-u1")]));
+    await hooks.get("prompt")!({
+      sessionID: "ses-other",
+      messageID: "o-u1",
+      prompt: { text: "other one" },
+    });
+    const otherMessages: any[] = [u("o-u1")];
+    await hooks.get("context")!(createContextEvent("ses-other", otherMessages));
+    expect(ids(otherMessages)).toEqual(["o-u1", "memory"]);
+
+    const completed = new Promise<void>((resolve) => {
+      handled = resolve;
+    });
+    nextEvent({
+      type: "session.compaction.ended",
+      location: { directory: "/workspace/project" },
+      data: { sessionID: "ses-compact" },
+    });
+    await completed;
+
+    const afterCompact: any[] = [u("c-u1"), a("c-a1"), u("c-u2")];
+    await hooks.get("context")!(createContextEvent("ses-compact", afterCompact));
+    expect(ids(afterCompact)).toEqual(["c-u1", "c-a1", "c-u2"]);
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-compact",
+      messageID: "c-u3",
+      prompt: { text: "compact three" },
+    });
+    const freshCompact: any[] = [u("c-u1"), a("c-a1"), u("c-u2"), a("c-a2"), u("c-u3")];
+    await hooks.get("context")!(createContextEvent("ses-compact", freshCompact));
+    expect(ids(freshCompact)).toEqual(["c-u1", "c-a1", "c-u2", "c-a2", "c-u3", "memory"]);
+
+    const otherAfter: any[] = [u("o-u1"), a("o-a1")];
+    await hooks.get("context")!(createContextEvent("ses-other", otherAfter));
+    expect(ids(otherAfter)).toEqual(["o-u1", "memory", "o-a1"]);
+    await cleanup();
+  });
+
+  it("message-append 缺锚点不移动旧块，缺 messageID 不伪造锚点", async () => {
+    const hooks = new Map<string, Hook>();
+    const memoryText = (label: string) => `<memory_context>\n${label}\n</memory_context>`;
+    let currentText = memoryText("M1");
+    const cleanup = await registerMemoryPlugin(
+      createAdapterHost(hooks),
+      createTestRuntime(
+        {
+          enabled: () => true,
+          refreshOnPrompt: () => true,
+          injectionTarget: () => "message-append",
+          capturePrompt: async () => true,
+          load: async () => currentText,
+        },
+        []
+      )
+    );
+    const ids = (messages: any[]) => messages.map((message: any) => message.id ?? "memory");
+    const u = (id: string) => ({
+      id,
+      role: "user",
+      content: [{ type: "text", text: id }],
+    });
+    const a = (id: string) => ({ id, role: "assistant", content: [] });
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-anchor",
+      messageID: "u1",
+      prompt: { text: "one" },
+    });
+    const first: any[] = [u("u1")];
+    await hooks.get("context")!(createContextEvent("ses-anchor", first));
+    expect(ids(first)).toEqual(["u1", "memory"]);
+
+    currentText = memoryText("M2");
+    await hooks.get("prompt")!({
+      sessionID: "ses-anchor",
+      messageID: "u2",
+      prompt: { text: "two" },
+    });
+
+    // Missing U1: M1 is skipped rather than moved; M2 stays after U2.
+    const missingOld: any[] = [a("a1"), u("u2")];
+    await hooks.get("context")!(createContextEvent("ses-anchor", missingOld));
+    expect(ids(missingOld)).toEqual(["a1", "u2", "memory"]);
+    expect(missingOld[2]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M2") }],
+    });
+
+    // Missing U2: M2 is skipped rather than appended at the end.
+    const missingCurrent: any[] = [u("u1"), a("a1"), a("a2")];
+    await hooks.get("context")!(createContextEvent("ses-anchor", missingCurrent));
+    expect(ids(missingCurrent)).toEqual(["u1", "memory", "a1", "a2"]);
+    expect(missingCurrent[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText("M1") }],
+    });
+
+    // No anchors at all: never move blocks to the end.
+    const noUser: any[] = [a("a1"), { id: "t1", role: "tool", content: [] }];
+    await hooks.get("context")!(createContextEvent("ses-anchor", noUser));
+    expect(ids(noUser)).toEqual(["a1", "t1"]);
+
+    // Missing prompt messageID: do not record or forge an anchor.
+    await hooks.get("prompt")!({
+      sessionID: "ses-no-id",
+      messageID: undefined,
+      prompt: { text: "no id" },
+    });
+    const noId: any[] = [u("n1")];
+    const noIdEvent = createContextEvent("ses-no-id", noId);
+    await hooks.get("context")!(noIdEvent);
+    expect(noIdEvent.system).toEqual([]);
+    expect(ids(noId)).toEqual(["n1"]);
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-no-id",
+      messageID: "n2",
+      prompt: { text: "with id" },
+    });
+    const withId: any[] = [u("n1"), a("n-a1"), u("n2")];
+    await hooks.get("context")!(createContextEvent("ses-no-id", withId));
+    expect(ids(withId)).toEqual(["n1", "n-a1", "n2", "memory"]);
+    await cleanup();
+  });
+
+  it("message-append 冷启动无锚点跳过注入，新进程 prompt 后可靠追加", async () => {
+    const hooks = new Map<string, Hook>();
+    const memoryText = "<memory_context>\nfresh process memory\n</memory_context>";
+    const cleanup = await registerMemoryPlugin(
+      createAdapterHost(hooks),
+      createTestRuntime(
+        {
+          enabled: () => true,
+          refreshOnPrompt: () => true,
+          injectionTarget: () => "message-append",
+          capturePrompt: async () => true,
+          load: async () => memoryText,
+        },
+        []
+      )
+    );
+    const ids = (messages: any[]) => messages.map((message: any) => message.id ?? "memory");
+    const coldMessages: any[] = [
+      { id: "cold-u1", role: "user", content: [{ type: "text", text: "cold" }] },
+      { id: "cold-a1", role: "assistant", content: [] },
+    ];
+    const coldEvent = createContextEvent("ses-cold-append", coldMessages);
+    await hooks.get("context")!(coldEvent);
+    expect(coldEvent.system).toEqual([]);
+    expect(ids(coldMessages)).toEqual(["cold-u1", "cold-a1"]);
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-cold-append",
+      messageID: "cold-u2",
+      prompt: { text: "new prompt after fresh start" },
+    });
+    const warmMessages: any[] = [
+      ...coldMessages,
+      { id: "cold-u2", role: "user", content: [{ type: "text", text: "new" }] },
+    ];
+    await hooks.get("context")!(createContextEvent("ses-cold-append", warmMessages));
+    expect(ids(warmMessages)).toEqual(["cold-u1", "cold-a1", "cold-u2", "memory"]);
+    expect(warmMessages[3]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memoryText }],
+    });
     await cleanup();
   });
 });

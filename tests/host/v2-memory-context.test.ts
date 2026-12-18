@@ -142,4 +142,59 @@ describe("v2 memory context lifecycle", () => {
     ]);
     expect(result.messageFollowup.messages[1]).toEqual(result.messageFirst.messages[1]);
   });
+
+  it("在实验性 message-append 模式下以新鲜进程重建追加式历史 overlay", () => {
+    const memory = (text: string) => context(text)[0];
+    expect(result.appendFirst.system).toEqual([]);
+    expect(result.appendFirst.messages).toEqual([
+      {
+        id: "msg-append-1",
+        role: "user",
+        content: [{ type: "text", text: "append prompt one" }],
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: memory("append first knowledge") }],
+      },
+    ]);
+    expect(result.appendSecond.system).toEqual([]);
+    expect(result.appendSecond.messages.map((message: any) => message.id ?? "memory")).toEqual([
+      "msg-append-1",
+      "memory",
+      "msg-append-a1",
+      "msg-append-2",
+      "memory",
+    ]);
+    expect(result.appendSecond.messages[1]).toEqual(result.appendFirst.messages[1]);
+    expect(result.appendSecond.messages[4]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: memory("append second knowledge") }],
+    });
+    expect(result.appendUnchanged.system).toEqual([]);
+    expect(result.appendUnchanged.messages.map((message: any) => message.id ?? "memory")).toEqual([
+      "msg-append-1",
+      "memory",
+      "msg-append-a1",
+      "msg-append-2",
+      "memory",
+      "msg-append-a2",
+      "msg-append-3",
+    ]);
+    expect(result.appendUnchanged.messages[1]).toEqual(result.appendFirst.messages[1]);
+    expect(result.appendUnchanged.messages[4]).toEqual(result.appendSecond.messages[4]);
+    expect(result.appendDuplicate.system).toEqual([]);
+    expect(result.appendDuplicate.messages.map((message: any) => message.id ?? "memory")).toEqual([
+      "msg-append-1",
+      "memory",
+      "msg-append-a1",
+      "msg-append-2",
+      "memory",
+      "msg-append-a2",
+      "msg-append-3",
+      "msg-append-a3",
+      "msg-append-4",
+    ]);
+    expect(result.appendDuplicate.messages[1]).toEqual(result.appendFirst.messages[1]);
+    expect(result.appendDuplicate.messages[4]).toEqual(result.appendSecond.messages[4]);
+  });
 });

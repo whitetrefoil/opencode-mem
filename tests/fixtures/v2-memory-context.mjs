@@ -375,6 +375,123 @@ messageRequest.push(
 );
 const followupMessageEvent = await host.contextEvent("message-session", messageRequest);
 output.messageFollowup = snapshotMessageEvent(followupMessageEvent);
+// Experimental injectionTarget="message-append" builds an append-only history
+// overlay through the real runtime config resolution in a fresh process.
+config.chatMessage.injectionTarget = "message-append";
+config.chatMessage.refreshOnPrompt = true;
+memories = [
+  { id: "append-1", summary: "append first knowledge", createdAt: new Date().toISOString() },
+];
+await host.prompt("append-session", "append prompt one", "msg-append-1");
+const appendFirstRequest = [
+  {
+    id: "msg-append-1",
+    role: "user",
+    content: [{ type: "text", text: "append prompt one" }],
+  },
+];
+output.appendFirst = snapshotMessageEvent(
+  await host.contextEvent("append-session", appendFirstRequest)
+);
+memories = [
+  { id: "append-2", summary: "append second knowledge", createdAt: new Date().toISOString() },
+];
+await host.prompt("append-session", "append prompt two", "msg-append-2");
+const appendSecondRequest = [
+  {
+    id: "msg-append-1",
+    role: "user",
+    content: [{ type: "text", text: "append prompt one" }],
+  },
+  {
+    id: "msg-append-a1",
+    role: "assistant",
+    content: [{ type: "text", text: "reply one" }],
+  },
+  {
+    id: "msg-append-2",
+    role: "user",
+    content: [{ type: "text", text: "append prompt two" }],
+  },
+];
+output.appendSecond = snapshotMessageEvent(
+  await host.contextEvent("append-session", appendSecondRequest)
+);
+await host.prompt("append-session", "append prompt three", "msg-append-3");
+const appendUnchangedRequest = [
+  {
+    id: "msg-append-1",
+    role: "user",
+    content: [{ type: "text", text: "append prompt one" }],
+  },
+  {
+    id: "msg-append-a1",
+    role: "assistant",
+    content: [{ type: "text", text: "reply one" }],
+  },
+  {
+    id: "msg-append-2",
+    role: "user",
+    content: [{ type: "text", text: "append prompt two" }],
+  },
+  {
+    id: "msg-append-a2",
+    role: "assistant",
+    content: [{ type: "text", text: "reply two" }],
+  },
+  {
+    id: "msg-append-3",
+    role: "user",
+    content: [{ type: "text", text: "append prompt three" }],
+  },
+];
+output.appendUnchanged = snapshotMessageEvent(
+  await host.contextEvent("append-session", appendUnchangedRequest)
+);
+memories = [
+  { id: "append-1", summary: "append first knowledge", createdAt: new Date().toISOString() },
+];
+await host.prompt("append-session", "append prompt four", "msg-append-4");
+const appendDuplicateRequest = [
+  {
+    id: "msg-append-1",
+    role: "user",
+    content: [{ type: "text", text: "append prompt one" }],
+  },
+  {
+    id: "msg-append-a1",
+    role: "assistant",
+    content: [{ type: "text", text: "reply one" }],
+  },
+  {
+    id: "msg-append-2",
+    role: "user",
+    content: [{ type: "text", text: "append prompt two" }],
+  },
+  {
+    id: "msg-append-a2",
+    role: "assistant",
+    content: [{ type: "text", text: "reply two" }],
+  },
+  {
+    id: "msg-append-3",
+    role: "user",
+    content: [{ type: "text", text: "append prompt three" }],
+  },
+  {
+    id: "msg-append-a3",
+    role: "assistant",
+    content: [{ type: "text", text: "reply three" }],
+  },
+  {
+    id: "msg-append-4",
+    role: "user",
+    content: [{ type: "text", text: "append prompt four" }],
+  },
+];
+output.appendDuplicate = snapshotMessageEvent(
+  await host.contextEvent("append-session", appendDuplicateRequest)
+);
 config.chatMessage.injectionTarget = "system";
 failSearch = false;
 await host.cleanup();

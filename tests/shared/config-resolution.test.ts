@@ -458,6 +458,15 @@ describe("project-scoped config resolution", () => {
 
     readSpy.mockReturnValue(
       JSON.stringify({
+        chatMessage: { injectionTarget: "message-append", refreshOnPrompt: true },
+      }) as any
+    );
+    initConfig("/some/project");
+    expect(CONFIG.chatMessage.injectionTarget).toBe("message-append");
+    expect(CONFIG.chatMessage.refreshOnPrompt).toBe(true);
+
+    readSpy.mockReturnValue(
+      JSON.stringify({
         chatMessage: { injectionTarget: "bogus", refreshOnPrompt: "false" },
       }) as any
     );

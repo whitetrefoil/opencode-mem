@@ -144,6 +144,14 @@
     // "system" (default) appends to the request system prompt; "message"
     // inserts a request-local user message carrying <memory_context> after the
     // current authored user message without touching session history.
+    // "message-append" (experimental) appends a request-local block after each
+    // authored user message only when that turn's exact full memory text is not
+    // already present in any block retained for this session; old blocks stay
+    // after their original authored messages, adjacent and non-adjacent exact
+    // duplicates are skipped without moving old blocks (any real text/order
+    // difference still appends), compaction or disabled clears the session
+    // records (allowing the same text again at a new anchor), and context grows
+    // with every distinct changed turn (the overlay is never persisted).
     "injectionTarget": "system",
     // Refresh memory context on each authored prompt (default true). When false,
     // prompts are still captured, but the session reuses the loaded context

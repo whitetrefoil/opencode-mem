@@ -33,7 +33,7 @@ if (!existsSync(DATA_DIR)) {
   mkdirSync(DATA_DIR, { recursive: true });
 }
 
-export type ChatMessageInjectionTarget = "system" | "message";
+export type ChatMessageInjectionTarget = "system" | "message" | "message-append";
 
 interface OpenCodeMemConfig {
   storagePath?: string;
@@ -269,6 +269,14 @@ interface OpenCodeMemConfig {
      * - system (default): append a text part to the request system prompt.
      * - message: insert a request-local role=user text message containing the
      *   full memory_context block after the current authored user message.
+     * - message-append (experimental): request-local append-only history
+     *   overlay. Each authored turn whose new memory text is not exactly equal
+     *   to any retained block for the session records {anchorMessageID, text};
+     *   context hooks rebuild all blocks after their original authored user
+     *   messages while exact duplicates (adjacent or non-adjacent) are skipped
+     *   without moving old blocks. Not persisted; compaction or disabling
+     *   clears the session's records so identical text may append again at a
+     *   new anchor. Review context growth risk.
      */
     injectionTarget?: ChatMessageInjectionTarget;
     /**
@@ -968,6 +976,13 @@ const CONFIG_TEMPLATE = `{
     // Where OpenCode v2 requests receive injected memory context:
     // "system" (default) appends to the request system prompt; "message" inserts
     // a request-local user message after the current authored user message.
+    // "message-append" (experimental) appends a new request-local block after
+    // each authored user message only when that turn's exact full memory text
+    // is not already retained for the session; blocks stay anchored in history
+    // (not persisted), adjacent and non-adjacent exact duplicates are skipped
+    // without moving old blocks (real text/order differences still append),
+    // compaction or disabling clears records (same text can append again at a
+    // new anchor), and context grows with the number of distinct changed turns.
     "injectionTarget": "system",
 
     // Refresh memory context on each authored prompt (default true). Set false
@@ -1292,7 +1307,7 @@ export function normalizeChatMessageRecallScope(
 }
 
 export function normalizeChatMessageInjectionTarget(value: unknown): ChatMessageInjectionTarget {
-  if (value === "system" || value === "message") return value;
+  if (value === "system" || value === "message" || value === "message-append") return value;
   if (value !== undefined) {
     log(`unknown chatMessage.injectionTarget value ${JSON.stringify(value)}; using "system".`);
   }
