@@ -50,6 +50,14 @@ Imperative, no trailing period; scope optional (`fix(turso):`); breaking via `!`
 
 Example: `fix(ai): harden provider discovery`
 
+### 与上游同步（fork 维护策略）
+
+- 本项目自上游 `tickernelz/opencode-mem` 分出后固定跟随其正式 release、仅补少量本地功能，不做独立持续改版，也不追踪上游每个 commit。
+- 同步上游时默认在新的正式 release tag 上 rebase/cherry-pick 本地补丁，保持“上游 release + 本地补丁”的线性历史，不再每次叠加 merge。
+- 已完成的 v3.1.1 merge（`44f4042`）保留不动，不为改线性历史返工；此后同步改用上一条策略。
+- 已发布/共享分支的 rebase 会改变 hash，不得擅自 force-push；历史重写仅在明确确认后进行。
+- 回滚使用旧 release 对应的补丁分支/tag，不另建复杂流程。
+
 ## Pull requests
 
 - Base: `main` · **PR title** = landing commit on `main` (Conventional Commit subject; repo squash-merges)
