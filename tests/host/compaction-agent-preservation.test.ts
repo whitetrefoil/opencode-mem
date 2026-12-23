@@ -148,6 +148,7 @@ function runCompactionScenario(opts: {
   sessionAgent?: string;
   sessionModel?: Record<string, unknown>;
   compactionEnabled?: boolean;
+  eventMetadata?: Record<string, unknown>;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "opencode-mem-compaction-agent-"));
   tempDirs.push(dir);
@@ -219,8 +220,13 @@ const mockClient = {
 
 const { startMemoryRuntime } = await import(${JSON.stringify(indexUrl)});
 const runtime = await startMemoryRuntime({ directory: "/workspace", client: mockClient });
+const eventMetadata = ${JSON.stringify(opts.eventMetadata ?? null)};
 await runtime.handleEvent({
-  event: { type: "session.compaction.ended", properties: { sessionID: "ses-1" } },
+  event: {
+    type: "session.compaction.ended",
+    properties: { sessionID: "ses-1" },
+    ...(eventMetadata !== null ? { metadata: eventMetadata } : {}),
+  },
 });
 
 console.log(JSON.stringify({ promptCalls }));
@@ -353,6 +359,34 @@ describe("session.compacted agent preservation (#236)", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.parsed?.promptCalls).toEqual([]);
+  });
+
+  for (const liveCompact of ["replacement-v1", "replacement-noop"]) {
+    it(`live-compact ${liveCompact} 标记跳过压缩后记忆注入`, () => {
+      const result = runCompactionScenario({
+        sessionAgent: "my-orchestrator",
+        memories: [{ memory: "remember this" }],
+        messages: [{ info: { role: "user", agent: "my-orchestrator" } }],
+        eventMetadata: { liveCompact },
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.parsed?.promptCalls).toEqual([]);
+    });
+  }
+
+  it("普通 metadata 不阻止压缩后记忆注入", () => {
+    const result = runCompactionScenario({
+      sessionAgent: "my-orchestrator",
+      memories: [{ memory: "remember this" }],
+      messages: [{ info: { role: "user", agent: "my-orchestrator" } }],
+      eventMetadata: { source: "native-compaction" },
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.parsed?.promptCalls).toHaveLength(1);
   });
 });
 

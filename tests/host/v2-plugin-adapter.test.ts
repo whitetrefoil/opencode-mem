@@ -95,7 +95,7 @@ describe("OpenCode v2 plugin adapter", () => {
       await hooks.get("context")!(event);
       return event.system.map((part) => part.text);
     }
-    async function compact(directory: string) {
+    async function compact(directory: string, metadata?: Record<string, unknown>) {
       const completed = new Promise<void>((resolve) => {
         handled = resolve;
       });
@@ -103,6 +103,7 @@ describe("OpenCode v2 plugin adapter", () => {
         type: "session.compaction.ended",
         location: { directory },
         data: { sessionID: "ses-1" },
+        ...(metadata ? { metadata } : {}),
       });
       await completed;
     }
@@ -110,6 +111,8 @@ describe("OpenCode v2 plugin adapter", () => {
     expect(await context("ses-2")).toEqual(["ses-2-1"]);
     revision++;
     await compact("/other/project");
+    expect(await context("ses-1")).toEqual(["ses-1-1"]);
+    await compact("/workspace/project", { liveCompact: "replacement-v1" });
     expect(await context("ses-1")).toEqual(["ses-1-1"]);
     await compact("/workspace/project");
     expect(await context("ses-1")).toEqual(["ses-1-2"]);
@@ -1180,6 +1183,108 @@ describe("OpenCode v2 plugin adapter", () => {
     const otherAfter: any[] = [u("o-u1"), a("o-a1")];
     await hooks.get("context")!(createContextEvent("ses-other", otherAfter));
     expect(ids(otherAfter)).toEqual(["o-u1", "memory", "o-a1"]);
+    await cleanup();
+  });
+
+  it("message-append 在 live-compact 压缩结束后保留记录并透传 metadata", async () => {
+    const hooks = new Map<string, Hook>();
+    let nextEvent!: (event: any) => void;
+    let handled!: () => void;
+    const ctx = {
+      location: { directory: "/workspace/project" },
+      tool: { transform: async () => {} },
+      session: {
+        hook: async (name: string, callback: Hook) => {
+          hooks.set(name, callback);
+        },
+      },
+      event: {
+        async *subscribe({ signal }: { signal: AbortSignal }) {
+          while (!signal.aborted) {
+            const event = await new Promise<any>((resolve) => {
+              nextEvent = resolve;
+              signal.addEventListener("abort", () => resolve(null), { once: true });
+            });
+            if (event) yield event;
+            handled();
+          }
+        },
+      },
+    } as any;
+    const memoryText = "<memory_context>\nlive compact memory\n</memory_context>";
+    const receivedEvents: any[] = [];
+    const runtime = createTestRuntime(
+      {
+        enabled: () => true,
+        refreshOnPrompt: () => true,
+        injectionTarget: () => "message-append",
+        capturePrompt: async () => true,
+        load: async () => memoryText,
+      },
+      []
+    );
+    runtime.handleEvent = async ({ event }: { event: any }) => {
+      receivedEvents.push(event);
+    };
+    const cleanup = await registerMemoryPlugin(ctx, runtime);
+    const ids = (messages: any[]) => messages.map((message: any) => message.id ?? "memory");
+    const u = (id: string) => ({
+      id,
+      role: "user",
+      content: [{ type: "text", text: id }],
+    });
+    const a = (id: string) => ({ id, role: "assistant", content: [] });
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-live",
+      messageID: "l-u1",
+      prompt: { text: "one" },
+    });
+    const first: any[] = [u("l-u1")];
+    await hooks.get("context")!(createContextEvent("ses-live", first));
+    expect(ids(first)).toEqual(["l-u1", "memory"]);
+
+    async function emitCompaction(metadata?: Record<string, unknown>) {
+      const completed = new Promise<void>((resolve) => {
+        handled = resolve;
+      });
+      nextEvent({
+        type: "session.compaction.ended",
+        location: { directory: "/workspace/project" },
+        data: { sessionID: "ses-live" },
+        ...(metadata ? { metadata } : {}),
+      });
+      await completed;
+    }
+
+    await emitCompaction({ liveCompact: "replacement-v1" });
+    const afterV1: any[] = [u("l-u1"), a("l-a1")];
+    await hooks.get("context")!(createContextEvent("ses-live", afterV1));
+    expect(ids(afterV1)).toEqual(["l-u1", "memory", "l-a1"]);
+
+    await emitCompaction({ liveCompact: "replacement-noop" });
+    const afterNoop: any[] = [u("l-u1"), a("l-a1"), a("l-a2")];
+    await hooks.get("context")!(createContextEvent("ses-live", afterNoop));
+    expect(ids(afterNoop)).toEqual(["l-u1", "memory", "l-a1", "l-a2"]);
+    expect(receivedEvents.map((event) => event.metadata?.liveCompact)).toEqual([
+      "replacement-v1",
+      "replacement-noop",
+    ]);
+
+    await emitCompaction();
+    const afterOrdinary: any[] = [u("l-u1"), a("l-a1"), a("l-a2")];
+    await hooks.get("context")!(createContextEvent("ses-live", afterOrdinary));
+    expect(ids(afterOrdinary)).toEqual(["l-u1", "l-a1", "l-a2"]);
+
+    await hooks.get("prompt")!({
+      sessionID: "ses-live",
+      messageID: "l-u2",
+      prompt: { text: "two" },
+    });
+    const fresh: any[] = [u("l-u1"), a("l-a1"), a("l-a2"), u("l-u2")];
+    await hooks.get("context")!(createContextEvent("ses-live", fresh));
+    expect(ids(fresh)).toEqual(["l-u1", "l-a1", "l-a2", "l-u2", "memory"]);
+    expect(receivedEvents.at(-1)?.metadata).toBeUndefined();
     await cleanup();
   });
 

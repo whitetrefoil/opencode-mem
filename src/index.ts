@@ -1,5 +1,8 @@
 import type { MemPart, MemPluginInput } from "./host/mem-host.js";
-import { isSessionExecutionTerminal } from "./host/mem-host-client.js";
+import {
+  isLiveCompactCompactionEvent,
+  isSessionExecutionTerminal,
+} from "./host/mem-host-client.js";
 
 import { memoryClient } from "./memory/client.js";
 import { formatContextForPrompt } from "./memory/context.js";
@@ -379,7 +382,9 @@ export interface MemoryRuntime {
     ): Promise<boolean>;
     load(sessionID: string): Promise<string>;
   };
-  handleEvent(input: { event: { type: string; properties?: any } }): Promise<void>;
+  handleEvent(input: {
+    event: { type: string; properties?: any; metadata?: Record<string, any> };
+  }): Promise<void>;
   executeMemoryTool(args: any, toolContext: any): Promise<any>;
   handleChatParams(input: any, output?: any): Promise<void>;
 }
@@ -1314,7 +1319,9 @@ export async function startMemoryRuntime(ctx: MemoryRuntimeHost): Promise<Memory
       }
     },
 
-    handleEvent: async (input: { event: { type: string; properties?: any } }) => {
+    handleEvent: async (input: {
+      event: { type: string; properties?: any; metadata?: Record<string, any> };
+    }) => {
       const event = input.event;
       if (!cleanedUp && isConfigured() && CONFIG.autoCaptureEnabled) {
         try {
@@ -1410,6 +1417,9 @@ export async function startMemoryRuntime(ctx: MemoryRuntimeHost): Promise<Memory
       }
 
       if (event.type === "session.compaction.ended") {
+        // Local-maintenance compaction from opencode-live-compact keeps the
+        // transcript intact; it must not trigger post-compaction memory restore.
+        if (isLiveCompactCompactionEvent(event)) return;
         const sessionID = event.properties?.sessionID;
         if (!isConfigured() || !CONFIG.compaction.enabled) return;
         if (!sessionID) return;

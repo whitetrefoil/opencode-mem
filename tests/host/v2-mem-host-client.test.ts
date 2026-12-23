@@ -2,8 +2,9 @@ import { describe, expect, it } from "bun:test";
 import {
   createMemHostClient,
   eventBelongsToLocation,
-  toToolResult,
+  isLiveCompactCompactionEvent,
   normalizeHostEvent,
+  toToolResult,
 } from "../../src/host/mem-host-client.js";
 
 function createContext(overrides: Record<string, unknown> = {}) {
@@ -460,6 +461,76 @@ describe("OpenCode v2 host client", () => {
       type: "session.compaction.ended",
       properties: { sessionID: "ses-1" },
     });
+  });
+
+  it("normalizeHostEvent 保留顶层 metadata 且不影响普通事件", () => {
+    expect(
+      normalizeHostEvent({
+        type: "session.compaction.ended",
+        data: { sessionID: "ses-1" },
+        metadata: { liveCompact: "replacement-v1" },
+      })
+    ).toEqual({
+      type: "session.compaction.ended",
+      properties: { sessionID: "ses-1" },
+      metadata: { liveCompact: "replacement-v1" },
+    });
+    expect(
+      normalizeHostEvent({
+        type: "session.compaction.ended",
+        data: { sessionID: "ses-1" },
+      })
+    ).toEqual({
+      type: "session.compaction.ended",
+      properties: { sessionID: "ses-1" },
+    });
+    expect(
+      normalizeHostEvent({
+        type: "sync",
+        syncEvent: {
+          type: "session.compaction.ended",
+          data: { sessionID: "ses-1" },
+          metadata: { liveCompact: "replacement-noop" },
+        },
+      })
+    ).toEqual({
+      type: "session.compaction.ended",
+      properties: { sessionID: "ses-1" },
+      metadata: { liveCompact: "replacement-noop" },
+    });
+  });
+
+  it("按 metadata 标记识别 live-compact 压缩结束事件", () => {
+    expect(
+      isLiveCompactCompactionEvent({
+        type: "session.compaction.ended",
+        metadata: { liveCompact: "replacement-v1" },
+      })
+    ).toBe(true);
+    expect(
+      isLiveCompactCompactionEvent({
+        type: "session.compaction.ended",
+        metadata: { liveCompact: "replacement-noop" },
+      })
+    ).toBe(true);
+    expect(
+      isLiveCompactCompactionEvent({
+        type: "session.compaction.ended",
+        metadata: { liveCompact: "" },
+      })
+    ).toBe(false);
+    expect(
+      isLiveCompactCompactionEvent({
+        type: "session.compaction.ended",
+        metadata: {},
+      })
+    ).toBe(false);
+    expect(
+      isLiveCompactCompactionEvent({
+        type: "session.execution.succeeded",
+        metadata: { liveCompact: "replacement-v1" },
+      })
+    ).toBe(false);
   });
 
   it("does not rename V2 execution or compaction event types", () => {

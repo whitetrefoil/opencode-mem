@@ -5,7 +5,12 @@ import { memoryToolDescription, type MemoryRuntime } from "../index.js";
 import { log } from "../shared/logger.js";
 import { onSkillsChanged, skillsManager } from "../skills/skills-manager.js";
 import { getTags } from "../memory/tags.js";
-import { eventBelongsToLocation, normalizeHostEvent, toToolResult } from "./mem-host-client.js";
+import {
+  eventBelongsToLocation,
+  isLiveCompactCompactionEvent,
+  normalizeHostEvent,
+  toToolResult,
+} from "./mem-host-client.js";
 
 const memoryInput = {
   type: "object",
@@ -455,7 +460,11 @@ export async function registerMemoryPlugin(ctx: Context, runtime: MemoryRuntime)
       for await (const raw of ctx.event.subscribe({ signal: controller.signal })) {
         if (await eventBelongsToLocation(ctx, raw, memoryContext.ownsPendingCaptureSession)) {
           const event = normalizeHostEvent(raw);
-          if (event.type === "session.compaction.ended" && event.properties?.sessionID) {
+          if (
+            event.type === "session.compaction.ended" &&
+            event.properties?.sessionID &&
+            !isLiveCompactCompactionEvent(event)
+          ) {
             contexts.delete(event.properties.sessionID);
             appendedMemoryRecords.delete(event.properties.sessionID);
           }

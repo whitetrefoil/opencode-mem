@@ -409,21 +409,50 @@ export function toToolResult(value: unknown): { content: string; metadata?: unkn
   return { content: JSON.stringify(value ?? null) };
 }
 
+export type NormalizedHostEvent = {
+  type: string;
+  properties: any;
+  metadata?: Record<string, any>;
+};
+
+/**
+ * Live-compact performs local-maintenance compaction and marks its events via
+ * top-level `metadata.liveCompact` ("replacement-v1" for a replacement,
+ * "replacement-noop" when no replacement was needed). Those compactions do not
+ * summarize away the transcript, so post-compaction memory restoration and
+ * overlay cache invalidation must be skipped.
+ */
+export function isLiveCompactCompactionEvent(event: {
+  type?: string;
+  metadata?: Record<string, any> | null;
+}): boolean {
+  if (event?.type !== "session.compaction.ended") return false;
+  const marker = event.metadata?.liveCompact;
+  return typeof marker === "string" ? marker.trim().length > 0 : Boolean(marker);
+}
+
 /** Normalize host event envelopes (sync wrapper, version suffix, data→properties). */
-export function normalizeHostEvent(raw: any): { type: string; properties: any } {
+export function normalizeHostEvent(raw: any): NormalizedHostEvent {
   const envelope = raw?.payload ?? raw;
   const source = envelope?.type === "sync" && envelope.syncEvent ? envelope.syncEvent : envelope;
   const rawType =
     typeof source?.type === "string" ? source.type.replace(/\.\d+$/, "") : source?.type;
   const type = rawType;
   const data = source?.data ?? {};
+  const candidateMetadata = source?.metadata ?? envelope?.metadata;
+  const metadata =
+    candidateMetadata && typeof candidateMetadata === "object" && !Array.isArray(candidateMetadata)
+      ? candidateMetadata
+      : undefined;
+  const withMetadata = <T extends object>(normalized: T) =>
+    metadata ? { ...normalized, metadata } : normalized;
   if (source && typeof source === "object" && "properties" in source) {
-    return { type, properties: source.properties };
+    return withMetadata({ type, properties: source.properties });
   }
   if (type === "session.created" || type === "session.updated") {
-    return { type, properties: { info: data.session ?? data.info ?? data } };
+    return withMetadata({ type, properties: { info: data.session ?? data.info ?? data } });
   }
-  return { type, properties: data };
+  return withMetadata({ type, properties: data });
 }
 
 export function isSessionExecutionTerminal(type: string): boolean {
