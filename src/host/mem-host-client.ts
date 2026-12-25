@@ -1,7 +1,9 @@
 import type { Context } from "@opencode/plugin/promise/plugin";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { INTERNAL_CAPTURE_SESSION_TITLE } from "../ai/internal-capture-sessions.js";
 import { isCaptureEvidenceEvent } from "../capture/capture-evidence-events.js";
+import { safeLog, serializeError } from "../shared/logger.js";
 import type { MemToastPayload } from "./toast-rpc.js";
 
 type TextPart = { type?: string; text?: string; metadata?: unknown };
@@ -284,7 +286,7 @@ export function createMemHostClient(ctx: Context, toastRpc?: ToastEmitter) {
         // create/prompt/delete contract when session.create is unavailable.
         try {
           const session = await ctx.session.create({
-            title: "opencode-mem-capture",
+            title: INTERNAL_CAPTURE_SESSION_TITLE,
             location: {
               directory: (input?.directory ||
                 ctx.location.directory) as typeof ctx.location.directory,
@@ -372,11 +374,11 @@ export function createMemHostClient(ctx: Context, toastRpc?: ToastEmitter) {
       },
       abort: async (input: any) => {
         const sessionID = sessionIDFrom(input);
-        if (sessionID && generatedSessions.has(sessionID)) {
-          generatedSessions.delete(sessionID);
-          return { data: true };
-        }
         if (sessionID) {
+          // Interrupt plugin-generated sessions too: stopping the active
+          // run here is what lets the caller's finally delete (remove) clean
+          // up after a timeout. Keep the generatedSessions marker so later
+          // prompts still route as generated sessions; delete clears it.
           const result = await ctx.session.interrupt({ sessionID });
           return { data: result.interrupted };
         }
@@ -388,8 +390,15 @@ export function createMemHostClient(ctx: Context, toastRpc?: ToastEmitter) {
           generatedSessions.delete(sessionID);
           try {
             await ctx.session.remove({ sessionID });
-          } catch {
-            // Best-effort cleanup for real transient capture sessions.
+          } catch (error) {
+            // Best-effort cleanup for real transient capture sessions: log
+            // the failure (session id + serialized error only, never prompt
+            // or session content) but keep the success return so a cleanup
+            // error cannot mask the generation result.
+            safeLog("Failed to remove transient capture session", {
+              sessionID,
+              ...serializeError(error),
+            });
           }
         }
         return { data: true };

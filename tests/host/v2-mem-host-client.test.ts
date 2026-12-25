@@ -1,4 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  INTERNAL_CAPTURE_SESSION_TITLE,
+  isInternalCaptureSessionTitle,
+} from "../../src/ai/internal-capture-sessions.js";
 import {
   createMemHostClient,
   eventBelongsToLocation,
@@ -43,6 +50,7 @@ function createContext(overrides: Record<string, unknown> = {}) {
       synthetic: async (input: unknown) => input,
       prompt: async (input: unknown) => input,
       interrupt: async () => ({ interrupted: true }),
+      remove: async () => undefined,
     },
     ...overrides,
   } as any;
@@ -180,6 +188,128 @@ describe("OpenCode v2 host client", () => {
     });
     expect((await client.session.delete({ sessionID: created.data.id })).data).toBe(true);
     expect(removed).toBe("ses_capture_1");
+  });
+
+  it("自建会话 create 使用内部捕获会话标题", async () => {
+    let createInput: any;
+    const ctx = createContext({
+      session: {
+        ...createContext().session,
+        create: async (input: any) => {
+          createInput = input;
+          return { id: "ses_capture_title" };
+        },
+      },
+    });
+    const client = createMemHostClient(ctx);
+
+    const created = await client.session.create();
+
+    expect(created.data.id).toBe("ses_capture_title");
+    expect(createInput.title).toBe(INTERNAL_CAPTURE_SESSION_TITLE);
+    expect(isInternalCaptureSessionTitle(createInput.title)).toBe(true);
+  });
+
+  it("自建会话 abort 调用 interrupt 且不清除生成标记，随后 delete 调用 remove", async () => {
+    const calls: string[] = [];
+    const ctx = createContext({
+      session: {
+        ...createContext().session,
+        create: async () => {
+          calls.push("create");
+          return { id: "ses_capture_abort" };
+        },
+        interrupt: async (input: any) => {
+          calls.push(`interrupt:${input.sessionID}`);
+          return { interrupted: true };
+        },
+        switchModel: async () => {
+          calls.push("switchModel");
+        },
+        generate: async (input: any) => {
+          calls.push(`generate:${input.sessionID}`);
+          return { text: '{"summary":"done"}' };
+        },
+        prompt: async () => {
+          calls.push("prompt");
+          throw new Error("非自建会话 prompt 路径不应被使用");
+        },
+        remove: async (input: any) => {
+          calls.push(`remove:${input.sessionID}`);
+        },
+      },
+    });
+    const client = createMemHostClient(ctx);
+    const created = await client.session.create();
+    const sessionID = created.data.id;
+
+    expect((await client.session.abort({ sessionID })).data).toBe(true);
+    expect(calls).toContain("interrupt:ses_capture_abort");
+
+    // abort 不清除生成标记：后续 prompt 仍走自建会话的 session.generate 路径，
+    // 而不是落到外部会话的 ctx.session.prompt。
+    await client.session.prompt({
+      sessionID,
+      model: { providerID: "anthropic", modelID: "claude" },
+      parts: [{ type: "text", text: "Analyze." }],
+    });
+    expect(calls).toContain("generate:ses_capture_abort");
+    expect(calls).not.toContain("prompt");
+
+    expect((await client.session.delete({ sessionID })).data).toBe(true);
+    expect(
+      calls.filter((call) => call.startsWith("interrupt:") || call.startsWith("remove:"))
+    ).toEqual(["interrupt:ses_capture_abort", "remove:ses_capture_abort"]);
+  });
+
+  it("非自建会话 abort 仍调用 interrupt", async () => {
+    const interruptedSessionIDs: string[] = [];
+    const ctx = createContext({
+      session: {
+        ...createContext().session,
+        interrupt: async (input: any) => {
+          interruptedSessionIDs.push(input.sessionID);
+          return { interrupted: true };
+        },
+      },
+    });
+    const client = createMemHostClient(ctx);
+
+    expect((await client.session.abort({ sessionID: "ses_external" })).data).toBe(true);
+    expect(interruptedSessionIDs).toEqual(["ses_external"]);
+  });
+
+  it("delete 失败时仍 best-effort 返回成功并记录日志", async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "opencode-mem-host-delete-"));
+    const logFile = join(sandbox, "opencode-mem.log");
+    const previousLogFile = process.env.OPENCODE_MEM_LOG_FILE;
+    process.env.OPENCODE_MEM_LOG_FILE = logFile;
+    try {
+      const ctx = createContext({
+        session: {
+          ...createContext().session,
+          remove: async () => {
+            throw new Error("remove exploded");
+          },
+        },
+      });
+      const client = createMemHostClient(ctx);
+
+      const result = await client.session.delete({ sessionID: "ses_capture_delete_fail" });
+
+      expect(result.data).toBe(true);
+      const logText = readFileSync(logFile, "utf-8");
+      expect(logText).toContain("Failed to remove transient capture session");
+      expect(logText).toContain("ses_capture_delete_fail");
+      expect(logText).toContain("remove exploded");
+    } finally {
+      if (previousLogFile === undefined) {
+        delete process.env.OPENCODE_MEM_LOG_FILE;
+      } else {
+        process.env.OPENCODE_MEM_LOG_FILE = previousLogFile;
+      }
+      rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 
   it("forwards the prompt body variant into ctx.generate.text model and omits it when unset", async () => {
